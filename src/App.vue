@@ -1,10 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { useAvailableYears } from './composables/useAvailableYears'
-import ApiHealthComponent from './components/ApiHealthComponent.vue'
-import FastestLapComponent from './components/FastestLapComponent.vue'
-import SessionResultsComponent from './components/SessionResultsComponent.vue'
-import DriverInfoComponent from './components/DriverInfoComponent.vue'
 import SessionInfoComponent from './components/SessionInfoComponent.vue'
 import LatestRaceComponent from './components/LatestRaceComponent.vue'
 

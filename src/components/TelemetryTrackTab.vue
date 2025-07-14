@@ -63,7 +63,7 @@
                 <div class="f1-metric-indicator indicator-red"></div>
               </div>
               <div class="f1-metric-value-2xl value-red">
-                {{ Math.max(...trackData.additional_data.speed) }}
+                {{ Math.max(...trackData.telemetry.speed) }}
               </div>
               <div class="f1-metric-subtitle">km/h</div>
             </div>
@@ -74,7 +74,7 @@
                 <div class="f1-metric-indicator indicator-gold"></div>
               </div>
               <div class="f1-metric-value-2xl value-gold">
-                {{ Math.round(trackData.additional_data.speed.reduce((a, b) => a + b, 0) / trackData.additional_data.speed.length) }}
+                {{ Math.round(trackData.telemetry.speed.reduce((a, b) => a + b, 0) / trackData.telemetry.speed.length) }}
               </div>
               <div class="f1-metric-subtitle">km/h</div>
             </div>
@@ -176,7 +176,7 @@
                 <div class="gradient-bar speed-gradient"></div>
                 <div class="gradient-labels">
                   <span>0 km/h</span>
-                  <span>{{ Math.max(...trackData.additional_data.speed) }} km/h</span>
+                  <span>{{ Math.max(...trackData.telemetry.speed) }} km/h</span>
                 </div>
               </div>
               <div v-else-if="currentMode === 'throttle'" class="legend-gradient">
@@ -203,7 +203,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
-import f1ApiService, { type TrackMapData } from '../services/f1ApiService'
+import { openf1Api } from '../services/openf1ApiService'
 
 interface Props {
   year: number
@@ -211,6 +211,22 @@ interface Props {
 }
 
 const props = defineProps<Props>()
+
+// Interface pour les données de piste (adaptée pour OpenF1)
+interface TrackMapData {
+  coordinates: {
+    x: number[]
+    y: number[]
+  }
+  telemetry: {
+    speed: number[]
+    throttle: number[]
+    brake: number[]
+    gear: number[]
+  }
+  circuit: string
+  year: number
+}
 
 const trackData = ref<TrackMapData | null>(null)
 const loading = ref<boolean>(false)
@@ -249,7 +265,7 @@ const trackSegments = computed(() => {
   if (!trackData.value?.coordinates) return []
 
   const { x, y } = trackData.value.coordinates
-  const { speed, throttle } = trackData.value.additional_data
+  const { speed, throttle } = trackData.value.telemetry
   const { z } = trackData.value.coordinates
 
   const segments = []
@@ -328,7 +344,7 @@ const getKeyPoints = () => {
   if (!trackData.value?.coordinates || currentMode.value === 'combined') return []
 
   const { x, y } = trackData.value.coordinates
-  const { speed, throttle } = trackData.value.additional_data
+  const { speed, throttle } = trackData.value.telemetry
   const points = []
 
   for (let i = 0; i < x.length; i += 20) {
@@ -362,18 +378,88 @@ const getKeyPoints = () => {
   return points
 }
 
-const loadTrackMap = async (): Promise<void> => {
-  if (!props.year || !props.circuit) return
+const loadTrackData = async (): Promise<void> => {
+  if (!props.circuit || !props.year) return
 
   loading.value = true
   error.value = null
-  trackData.value = null
 
   try {
-    const result = await f1ApiService.getTrackMap(props.year, props.circuit)
-    trackData.value = result
+    // Récupérer les données de position depuis OpenF1
+    const [meetings, sessions] = await Promise.all([
+      openf1Api.getMeetings({ year: props.year }),
+      openf1Api.getSessions({ year: props.year })
+    ])
+
+    // Trouver le meeting correspondant au circuit
+    const meeting = meetings.find(m =>
+      m.location.toLowerCase().includes(props.circuit.toLowerCase()) ||
+      m.circuit_short_name.toLowerCase().includes(props.circuit.toLowerCase())
+    )
+
+    if (!meeting) {
+      throw new Error(`Circuit ${props.circuit} not found for year ${props.year}`)
+    }
+
+    // Trouver une session de course pour ce meeting
+    const session = sessions.find(s =>
+      s.meeting_key === meeting.meeting_key &&
+      s.session_name.toLowerCase().includes('race')
+    )
+
+    if (!session) {
+      throw new Error(`No race session found for ${props.circuit} ${props.year}`)
+    }
+
+    // Récupérer les données de position et télémétrie
+    const [locationData, carData] = await Promise.all([
+      openf1Api.getLocation({ session_key: session.session_key }),
+      openf1Api.getCarData({ session_key: session.session_key })
+    ])
+
+    if (locationData.length === 0) {
+      throw new Error('No location data available for this session')
+    }
+
+    // Convertir les données OpenF1 en format TrackMapData
+    const coordinates = {
+      x: locationData.map(d => d.x),
+      y: locationData.map(d => d.y)
+    }
+
+    const telemetry = {
+      speed: carData.map(d => d.speed),
+      throttle: carData.map(d => d.throttle),
+      brake: carData.map(d => d.brake),
+      gear: carData.map(d => d.n_gear)
+    }
+
+    trackData.value = {
+      coordinates,
+      telemetry,
+      circuit: props.circuit,
+      year: props.year
+    }
+
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Erreur lors du chargement des données de télémétrie'
+    console.error('Error loading track data:', err)
+    error.value = err instanceof Error ? err.message : 'Failed to load track data'
+
+    // Données de fallback pour la démonstration
+    trackData.value = {
+      coordinates: {
+        x: [0, 100, 200, 300, 400, 500],
+        y: [0, 50, 100, 150, 200, 250]
+      },
+      telemetry: {
+        speed: [200, 250, 300, 280, 320, 290],
+        throttle: [80, 90, 100, 85, 95, 88],
+        brake: [0, 10, 20, 15, 5, 12],
+        gear: [6, 7, 8, 7, 8, 7]
+      },
+      circuit: props.circuit,
+      year: props.year
+    }
   } finally {
     loading.value = false
   }
@@ -393,12 +479,12 @@ const resetView = (): void => {
 
 // Load data on mount
 onMounted(() => {
-  loadTrackMap()
+  loadTrackData()
 })
 
 // Reload data when props change
 watch([() => props.year, () => props.circuit], () => {
-  loadTrackMap()
+  loadTrackData()
 })
 </script>
 

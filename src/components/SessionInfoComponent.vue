@@ -105,26 +105,30 @@
 import { ref, computed, watch } from 'vue'
 import { useAvailableYears } from '../composables/useAvailableYears'
 import { useAvailableCircuits } from '../composables/useAvailableCircuits'
-import f1ApiService, { type SessionInfoData } from '../services/f1ApiService'
+import { openf1Api } from '../services/openf1ApiService'
 import RaceSessionDisplay from './RaceSessionDisplay.vue'
 
 interface SearchParams {
   year: number
   circuit: string
   session: string
+  meetingKey?: number
+  sessionKey?: number
 }
 
 // Utiliser les composables partagés
 const { availableYears, yearsLoading, getLatestYear } = useAvailableYears()
-const { availableCircuits, circuitsLoading, loadAvailableCircuits, getCircuitOptions, clearCircuits } = useAvailableCircuits()
+const { availableCircuits, circuitsLoading, loadAvailableCircuits, getCircuitOptions, clearCircuits, getCircuitByLocation } = useAvailableCircuits()
 
 const searchParams = ref<SearchParams>({
   year: getLatestYear(),
   circuit: '',
-  session: ''
+  session: '',
+  meetingKey: undefined,
+  sessionKey: undefined
 })
 
-const sessionData = ref<SessionInfoData | null>(null)
+const sessionData = ref<any | null>(null)
 const loading = ref<boolean>(false)
 const error = ref<string | null>(null)
 
@@ -143,6 +147,14 @@ watch(() => searchParams.value.year, async (newYear) => {
   }
 }, { immediate: true })
 
+// Watcher pour mettre à jour la meetingKey quand le circuit change
+watch(() => searchParams.value.circuit, (newCircuit) => {
+  if (newCircuit) {
+    const circuit = getCircuitByLocation(newCircuit)
+    searchParams.value.meetingKey = circuit?.meeting_key
+  }
+})
+
 const canSearch = computed<boolean>(() => {
   return !!(searchParams.value.year &&
            searchParams.value.circuit &&
@@ -160,13 +172,51 @@ const searchSession = async (): Promise<void> => {
   sessionData.value = null
 
   try {
-    const result = await f1ApiService.getSessionInfo(
-      searchParams.value.year,
-      searchParams.value.circuit,
-      searchParams.value.session
+    // Récupérer le circuit sélectionné
+    const circuit = getCircuitByLocation(searchParams.value.circuit)
+    if (!circuit) {
+      throw new Error('Circuit non trouvé')
+    }
+
+    // Récupérer les sessions du meeting
+    const sessions = await openf1Api.getSessions({
+      meeting_key: circuit.meeting_key
+    })
+
+    // Mapper les types de session
+    const sessionTypeMap: { [key: string]: string[] } = {
+      'FP1': ['Practice 1', 'Free Practice 1'],
+      'FP2': ['Practice 2', 'Free Practice 2'],
+      'FP3': ['Practice 3', 'Free Practice 3'],
+      'Q': ['Qualifying', 'Qualifying Session'],
+      'R': ['Race', 'Grand Prix']
+    }
+
+    // Trouver la session correspondante
+    const sessionTypes = sessionTypeMap[searchParams.value.session] || []
+    const targetSession = sessions.find(session =>
+      sessionTypes.some(type =>
+        session.session_name.toLowerCase().includes(type.toLowerCase())
+      )
     )
-    sessionData.value = result
+
+    if (!targetSession) {
+      throw new Error(`Session ${searchParams.value.session} non trouvée pour ce meeting`)
+    }
+
+    // Mettre à jour les clés de session
+    searchParams.value.sessionKey = targetSession.session_key
+
+    // Créer un objet de données de session pour le composant RaceSessionDisplay
+    sessionData.value = {
+      sessionKey: targetSession.session_key,
+      meetingKey: circuit.meeting_key,
+      session: targetSession,
+      circuit: circuit
+    }
+
   } catch (err) {
+    console.error('Erreur lors de la recherche de session:', err)
     error.value = err instanceof Error ? err.message : 'Une erreur est survenue'
   } finally {
     loading.value = false

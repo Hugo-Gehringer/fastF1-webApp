@@ -1,5 +1,5 @@
 import { ref, readonly } from 'vue'
-import f1ApiService, { type SeasonScheduleData, type SeasonEvent } from '../services/f1ApiService'
+import { openf1Api } from '../services/openf1ApiService'
 
 // Interface pour un circuit simplifié
 interface Circuit {
@@ -7,6 +7,8 @@ interface Circuit {
   eventName: string
   country: string
   roundNumber: string
+  meeting_key: number
+  circuit_short_name: string
 }
 
 // État global partagé pour les circuits
@@ -30,34 +32,34 @@ export const useAvailableCircuits = () => {
     circuitsError.value = null
 
     try {
-      const scheduleData: SeasonScheduleData = await f1ApiService.getSeasonSchedule(year)
+      // Récupérer tous les meetings pour l'année donnée
+      const meetings = await openf1Api.getMeetings({ year })
+
+      // Filtrer les meetings qui ont déjà eu lieu
       const currentDate = new Date()
 
-      // Transformer les événements en circuits simplifiés
-      // Filtrer les événements selon plusieurs critères :
-      // 1. Exclure les tests pré-saison (RoundNumber = "0")
-      // 2. Exclure les événements futurs (EventDate > date actuelle)
-      availableCircuits.value = scheduleData.events
-        .filter((event: SeasonEvent) => {
-          // Exclure les tests pré-saison
-          if (event.RoundNumber === "0") return false
+      const filteredMeetings = meetings.filter(meeting => {
+        // Vérifier si l'événement a déjà eu lieu
+        if (meeting.date_start) {
+          const eventDate = new Date(meeting.date_start)
+          // Ajouter un jour de buffer pour s'assurer que l'événement est complètement terminé
+          const eventEndDate = new Date(eventDate.getTime() + (24 * 60 * 60 * 1000))
+          return eventEndDate <= currentDate
+        }
 
-          // Vérifier si l'événement a déjà eu lieu
-          if (event.EventDate) {
-            const eventDate = new Date(event.EventDate)
-            // Ajouter un jour de buffer pour s'assurer que l'événement est complètement terminé
-            const eventEndDate = new Date(eventDate.getTime() + (24 * 60 * 60 * 1000))
-            return eventEndDate <= currentDate
-          }
+        // Si pas de date, on l'exclut par sécurité
+        return false
+      })
 
-          // Si pas de date, on l'exclut par sécurité
-          return false
-        })
-        .map((event: SeasonEvent) => ({
-          location: event.Location.toLowerCase(),
-          eventName: event.EventName,
-          country: event.Country,
-          roundNumber: event.RoundNumber
+      // Transformer les meetings en circuits simplifiés
+      availableCircuits.value = filteredMeetings
+        .map(meeting => ({
+          location: meeting.location.toLowerCase(),
+          eventName: meeting.meeting_name,
+          country: meeting.country_name,
+          roundNumber: meeting.meeting_key.toString(),
+          meeting_key: meeting.meeting_key,
+          circuit_short_name: meeting.circuit_short_name
         }))
         .sort((a: Circuit, b: Circuit) => parseInt(a.roundNumber) - parseInt(b.roundNumber))
 
@@ -80,7 +82,9 @@ export const useAvailableCircuits = () => {
     return availableCircuits.value.map(circuit => ({
       value: circuit.location,
       label: `${circuit.eventName} (${circuit.country})`,
-      roundNumber: circuit.roundNumber
+      roundNumber: circuit.roundNumber,
+      meeting_key: circuit.meeting_key,
+      circuit_short_name: circuit.circuit_short_name
     }))
   }
 
@@ -89,6 +93,13 @@ export const useAvailableCircuits = () => {
    */
   const getCircuitByLocation = (location: string): Circuit | undefined => {
     return availableCircuits.value.find(circuit => circuit.location === location)
+  }
+
+  /**
+   * Trouve un circuit par sa clé de meeting
+   */
+  const getCircuitByMeetingKey = (meetingKey: number): Circuit | undefined => {
+    return availableCircuits.value.find(circuit => circuit.meeting_key === meetingKey)
   }
 
   /**
@@ -111,6 +122,7 @@ export const useAvailableCircuits = () => {
     loadAvailableCircuits,
     getCircuitOptions,
     getCircuitByLocation,
+    getCircuitByMeetingKey,
     clearCircuits
   }
 }

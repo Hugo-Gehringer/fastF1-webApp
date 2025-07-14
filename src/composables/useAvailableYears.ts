@@ -1,5 +1,5 @@
 import { ref, readonly } from 'vue'
-import f1ApiService, { type AvailableYearsData } from '../services/f1ApiService'
+import { openf1Api } from '../services/openf1ApiService'
 
 // État global partagé
 const availableYears = ref<number[]>([])
@@ -22,8 +22,13 @@ export const useAvailableYears = () => {
     yearsError.value = null
 
     try {
-      const yearsData: AvailableYearsData = await f1ApiService.getAvailableYears()
-      availableYears.value = yearsData.available_years.sort((a, b) => b - a) // Trier par ordre décroissant
+      // Récupérer tous les meetings disponibles
+      const meetings = await openf1Api.getMeetings()
+
+      // Extraire les années uniques et les trier par ordre décroissant
+      const years = [...new Set(meetings.map(meeting => meeting.year))]
+      availableYears.value = years.sort((a, b) => b - a)
+
       isInitialized.value = true
     } catch (err) {
       console.error('Erreur lors du chargement des années:', err)

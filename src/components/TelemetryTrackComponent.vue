@@ -114,7 +114,7 @@
                 <div class="f1-metric-indicator indicator-red"></div>
               </div>
               <div class="f1-metric-value-2xl value-red">
-                {{ Math.max(...trackData.additional_data.speed) }}
+                {{ Math.max(...trackData.telemetry.speed) }}
               </div>
               <div class="f1-metric-subtitle">km/h</div>
             </div>
@@ -125,7 +125,7 @@
                 <div class="f1-metric-indicator indicator-gold"></div>
               </div>
               <div class="f1-metric-value-2xl value-gold">
-                {{ Math.round(trackData.additional_data.speed.reduce((a, b) => a + b, 0) / trackData.additional_data.speed.length) }}
+                {{ Math.round(trackData.telemetry.speed.reduce((a, b) => a + b, 0) / trackData.telemetry.speed.length) }}
               </div>
               <div class="f1-metric-subtitle">km/h</div>
             </div>
@@ -227,7 +227,7 @@
                 <div class="gradient-bar speed-gradient"></div>
                 <div class="gradient-labels">
                   <span>0 km/h</span>
-                  <span>{{ Math.max(...trackData.additional_data.speed) }} km/h</span>
+                  <span>{{ Math.max(...trackData.telemetry.speed) }} km/h</span>
                 </div>
               </div>
               <div v-else-if="currentMode === 'throttle'" class="legend-gradient">
@@ -256,7 +256,7 @@
 import { ref, computed, watch } from 'vue'
 import { useAvailableYears } from '../composables/useAvailableYears'
 import { useAvailableCircuits } from '../composables/useAvailableCircuits'
-import f1ApiService, { type TrackMapData } from '../services/f1ApiService'
+import { openf1Api } from '../services/openf1ApiService'
 
 interface SearchParams {
   year: number
@@ -279,13 +279,31 @@ interface TelemetryPoint {
   strokeWidth: number
 }
 
-// Composables
-const { availableYears, yearsLoading, getLatestYear } = useAvailableYears()
-const { availableCircuits, circuitsLoading, loadAvailableCircuits, getCircuitOptions } = useAvailableCircuits()
+// Interface pour les données de piste adaptée pour OpenF1
+interface TrackMapData {
+  coordinates: {
+    x: number[]
+    y: number[]
+    z: number[]
+  }
+  telemetry: {
+    speed: number[]
+    throttle: number[]
+    brake: number[]
+    gear: number[]
+  }
+  track_length: number
+  data_points: number
+  circuit: string
+  year: number
+}
 
-// State
+// Utiliser les composables partagés
+const { availableYears, yearsLoading, loadAvailableYears } = useAvailableYears()
+const { availableCircuits, circuitsLoading, loadAvailableCircuits, getCircuitOptions, getCircuitByLocation } = useAvailableCircuits()
+
 const searchParams = ref<SearchParams>({
-  year: getLatestYear(),
+  year: new Date().getFullYear(),
   circuit: ''
 })
 
@@ -339,7 +357,7 @@ const trackSegments = computed<TrackSegment[]>(() => {
   if (!trackData.value?.coordinates) return []
 
   const { x, y } = trackData.value.coordinates
-  const { speed, throttle } = trackData.value.additional_data
+  const { speed, throttle } = trackData.value.telemetry
   const { z } = trackData.value.coordinates
 
   const segments: TrackSegment[] = []
@@ -424,7 +442,7 @@ const getKeyPoints = (): TelemetryPoint[] => {
   if (!trackData.value?.coordinates || currentMode.value === 'combined') return []
 
   const { x, y } = trackData.value.coordinates
-  const { speed, throttle } = trackData.value.additional_data
+  const { speed, throttle } = trackData.value.telemetry
   const points: TelemetryPoint[] = []
 
   // Show key points every 20 data points
@@ -470,13 +488,90 @@ const loadTrackMap = async (): Promise<void> => {
   trackData.value = null
 
   try {
-    const result = await f1ApiService.getTrackMap(
+    const result = await openf1Api.getTrackMap(
       searchParams.value.year,
       searchParams.value.circuit
     )
     trackData.value = result
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Erreur lors du chargement des données de télémétrie'
+  } finally {
+    loading.value = false
+  }
+}
+
+const loadTrackData = async (): Promise<void> => {
+  if (!searchParams.value.circuit || !searchParams.value.year) return
+
+  loading.value = true
+  error.value = null
+
+  try {
+    // Récupérer le circuit sélectionné
+    const circuit = getCircuitByLocation(searchParams.value.circuit)
+    if (!circuit) {
+      throw new Error('Circuit non trouvé')
+    }
+
+    // Récupérer les sessions du meeting
+    const sessions = await openf1Api.getSessions({
+      meeting_key: circuit.meeting_key
+    })
+
+    // Trouver une session de course
+    const raceSession = sessions.find(session =>
+      session.session_name.toLowerCase().includes('race') ||
+      session.session_name.toLowerCase().includes('grand prix')
+    )
+
+    if (!raceSession) {
+      throw new Error('Aucune session de course trouvée pour ce meeting')
+    }
+
+    // Récupérer les données de position et télémétrie
+    const [locationData, carData] = await Promise.all([
+      openf1Api.getLocation({ session_key: raceSession.session_key }),
+      openf1Api.getCarData({ session_key: raceSession.session_key })
+    ])
+
+    if (locationData.length === 0) {
+      throw new Error('Aucune donnée de position disponible pour cette session')
+    }
+
+    // Convertir les données OpenF1 en format TrackMapData
+    const coordinates = {
+      x: locationData.map(d => d.x),
+      y: locationData.map(d => d.y),
+      z: locationData.map(d => d.z)
+    }
+
+    const telemetry = {
+      speed: carData.map(d => d.speed),
+      throttle: carData.map(d => d.throttle),
+      brake: carData.map(d => d.brake),
+      gear: carData.map(d => d.n_gear)
+    }
+
+    // Calculer la longueur du circuit (approximation)
+    let trackLength = 0
+    for (let i = 0; i < coordinates.x.length - 1; i++) {
+      const dx = coordinates.x[i + 1] - coordinates.x[i]
+      const dy = coordinates.y[i + 1] - coordinates.y[i]
+      trackLength += Math.sqrt(dx * dx + dy * dy)
+    }
+
+    trackData.value = {
+      coordinates,
+      telemetry,
+      track_length: trackLength,
+      data_points: locationData.length,
+      circuit: searchParams.value.circuit,
+      year: searchParams.value.year
+    }
+
+  } catch (err) {
+    console.error('Erreur lors du chargement des données de piste:', err)
+    error.value = err instanceof Error ? err.message : 'Erreur lors du chargement des données de piste'
   } finally {
     loading.value = false
   }

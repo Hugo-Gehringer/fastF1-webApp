@@ -49,10 +49,10 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import f1ApiService, { type LatestRaceData } from '../services/f1ApiService'
+import { openf1Api } from '../services/openf1ApiService'
 import RaceSessionDisplay from './RaceSessionDisplay.vue'
 
-const raceData = ref<LatestRaceData | null>(null)
+const raceData = ref<any | null>(null)
 const loading = ref<boolean>(false)
 const error = ref<string | null>(null)
 
@@ -66,9 +66,36 @@ const loadLatestRace = async (): Promise<void> => {
   error.value = null
 
   try {
-    const result = await f1ApiService.getLatestRace('Race')
-    raceData.value = result
+    // Récupérer la dernière session de course
+    const latestSession = await openf1Api.getLatestSession()
+
+    if (!latestSession || latestSession.length === 0) {
+      throw new Error('Aucune session récente trouvée')
+    }
+
+    // Filtrer pour ne garder que les courses (races)
+    const raceSession = latestSession.find(session =>
+      session.session_name.toLowerCase().includes('race') ||
+      session.session_name.toLowerCase().includes('grand prix')
+    )
+
+    if (!raceSession) {
+      // Si pas de course, prendre la dernière session disponible
+      raceData.value = {
+        sessionKey: latestSession[0].session_key,
+        meetingKey: latestSession[0].meeting_key,
+        session: latestSession[0]
+      }
+    } else {
+      raceData.value = {
+        sessionKey: raceSession.session_key,
+        meetingKey: raceSession.meeting_key,
+        session: raceSession
+      }
+    }
+
   } catch (err) {
+    console.error('Erreur lors du chargement de la dernière course:', err)
     error.value = err instanceof Error ? err.message : 'Une erreur est survenue lors du chargement de la dernière course'
   } finally {
     loading.value = false
