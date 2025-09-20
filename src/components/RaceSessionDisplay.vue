@@ -311,6 +311,14 @@
                   </div>
                 </div>
 
+                <!-- Driver Headshot -->
+                <div v-if="enrichedResult.driver.headshot_url" class="mx-4">
+                  <img :src="enrichedResult.driver.headshot_url"
+                       :alt="enrichedResult.driver.full_name"
+                       class="w-12 h-12 rounded-full object-cover border-2 border-white/10 shadow-lg"
+                       @error="$event.target.style.display='none'">
+                </div>
+
                 <!-- Country Flag -->
                 <div class="ml-4">
                   <div class="text-2xl">
@@ -433,6 +441,7 @@ const enrichedSessionResults = computed(() => {
     }
   })
 })
+console.log(enrichedSessionResults)
 
 // Load session data
 const loadSessionData = async () => {
